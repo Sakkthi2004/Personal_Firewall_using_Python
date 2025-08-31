@@ -1,3 +1,3 @@
 # Personal_Firewall_using_Python
 
-    This project is about to create a personal firewall by using python.
+    A project of Personal Firewall by using Python. It has the options to adding, deleting, saving, the rules which can be open in the network. It contains tkinter library for simple user interface. 
