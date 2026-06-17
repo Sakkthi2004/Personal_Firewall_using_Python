@@ -1,87 +1,58 @@
 import os
 import sys
-import json
 import logging
-import subprocess
 import threading
 import tkinter as tk
 from tkinter import messagebox
 from scapy.all import sniff, IP, TCP, UDP
 
+from rules_manager import RulesManager
+from utils import extract_ports, run_sudo_command, notify_and_log
+
 
 #Log function
 logging.basicConfig(filename='firewall.log', level=logging.INFO, format='%(asctime)s : %(message)s %(filename)s')
 
-#Editing rules in rules.json
-def load_rules():
-    default = {
-        "block_ips":[],
-        "block_ports":[],
-        "allow_protocols":[],
-        "custom_rules":[]
-    }
-    if os.path.exists("rules.json"):
-        with open("rules.json", 'r') as f:
-            data = json.load(f)
-            for key in default:
-                if key not in data:
-                    data[key] = default[key]
-            return data
-    return default
-
-def save_rules(rules):
-    with open("rules.json", 'w') as f:
-        json.dump(rules, f, indent=4)
+rules_mgr = RulesManager()
 
 def apply_rule(rule):
-    try:
-        command = ['sudo'] + rule.split()
-        subprocess.run(command, check=True)
-        logging.info(f"Applied rule: {rule}")
-        messagebox.showinfo("Sucess", f"Rule applied: {rule}")
-    except subprocess.CalledProcessError:
-        logging.error(f"Failed to apply rule: {rule}")
-        messagebox.showerror("Error",f"Failed to apply rule:\n{rule}")
+    parts = rule.split()
+    if run_sudo_command(parts, description=f"rule: {rule}"):
+        notify_and_log("info", "Success", f"Rule applied: {rule}")
+    else:
+        notify_and_log("error", "Error", f"Failed to apply rule:\n{rule}")
 
-def is_blocked(packet,rules):
+def is_blocked(packet, rules):
     if IP in packet:
-        ip_layer = packet[IP]
-        src_ip = ip_layer.src
-        
-        #Checking IP
+        src_ip = packet[IP].src
+
         if src_ip in rules["block_ips"]:
             return f"Blocked IP : {src_ip}"
-        #Checking Port
-        if TCP in packet:
-            src_port = packet.sport
-            dst_port = packet.dport
-        elif  UDP in packet:
-            src_port = packet.sport
-            dst_port = packet.dport
-        else:
-            src_port = dst_port = None
-        
-        if src_port in rules ["block_ports"] or dst_port in rules["block_ports"]:
-                return f"Blocked Port : {src_port}->{dst_port}"
-            
-        #Checking Protocol
+
+        src_port, dst_port = extract_ports(packet)
+
+        if src_port in rules["block_ports"] or dst_port in rules["block_ports"]:
+            return f"Blocked Port : {src_port}->{dst_port}"
+
         if TCP in packet and "TCP" not in rules["allow_protocols"]:
             return "TCP is not allowed"
         if UDP in packet and "UDP" not in rules["allow_protocols"]:
             return "UDP is not allowed"
-    
+
     return None
 
-#Log blocked packets
-def log_block(reason,packet):
+def log_block(reason, packet):
     logging.info(f"{reason} | {packet.summary()}")
-    
+
 def enforce_iptables_block(ip):
-    subprocess.call(["sudo", "iptables", "-A", "INPUT", "-s", ip, "-j", "DROP"])
+    run_sudo_command(
+        ["iptables", "-A", "INPUT", "-s", ip, "-j", "DROP"],
+        description=f"iptables block for {ip}",
+    )
 
 #Packet Handler
 def packet_handler(packet):
-    rules = load_rules()
+    rules = rules_mgr.rules
     reason = is_blocked(packet, rules)
     if reason:
         log_block(reason, packet)
@@ -100,28 +71,22 @@ def add_rule():
     if not rule:
         messagebox.showwarning("Warning", "Please enter a rule")
         return
-    
-    rules = load_rules()
-    rules["custom_rules"].append(rule)
-    save_rules(rules)
+
+    rules_mgr.add_custom_rule(rule)
     apply_rule(rule)
     rule_entry.delete(0, tk.END)
     refresh_rule_list()
-        
+
 def refresh_rule_list():
     rule_list.delete(0, tk.END)
-    rules = load_rules()
-    for rule in rules["custom_rules"]:
+    rules_mgr.reload()
+    for rule in rules_mgr.rules["custom_rules"]:
         rule_list.insert(tk.END, rule)
 
 def delete_selected_rule():
     selected = rule_list.curselection()
     if selected:
-        index = selected[0]
-        rules = load_rules()
-        deleted_rule = rules["custom_rules"].pop(index)
-        save_rules(rules)
-        logging.info(f"Deleted rule: {deleted_rule}")
+        rules_mgr.delete_custom_rule(selected[0])
         refresh_rule_list()
     else:
         messagebox.showinfo("Info", "Select a rule to delete.")
