@@ -126,47 +126,53 @@ def delete_selected_rule():
     else:
         messagebox.showinfo("Info", "Select a rule to delete.")
 
-if os.name == 'nt':
-    import ctypes
-    def is_admin():
-        try:
-            return ctypes.windll.shell32.IsUserAnAdmin()
-        except:
-            return False
-    def run_as_admin():
-        if not is_admin():
-            script = os.path.abspath(sys.argv[0])
-            params = ' '.join([f'"{arg}"' for arg in sys.argv[1:]])
-            ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, f'"{script}" {params}', None, 1)
-            sys.exit()
-    run_as_admin()
+def main():
+    global rule_entry, rule_list
 
-elif os.name == 'posix':
-    def elevate_to_root():
-        if os.geteuid() != 0:
-            print("[!] Not root. Restarting with sudo...")
-            os.execvp('sudo', ['sudo', 'python3'] + sys.argv)
-    elevate_to_root()
+    if os.name == 'nt':
+        import ctypes
+        def is_admin():
+            try:
+                return ctypes.windll.shell32.IsUserAnAdmin()
+            except:
+                return False
+        def run_as_admin():
+            if not is_admin():
+                script = os.path.abspath(sys.argv[0])
+                params = ' '.join([f'"{arg}"' for arg in sys.argv[1:]])
+                ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, f'"{script}" {params}', None, 1)
+                sys.exit()
+        run_as_admin()
 
-#------GUI------#
-root = tk.Tk()
-root.title("Python Firewall")
-root.geometry("500x500")
-tk.Label(root, text="Montioring Traffic...", height="5").pack()
+    elif os.name == 'posix':
+        def elevate_to_root():
+            if os.geteuid() != 0:
+                print("[!] Not root. Restarting with sudo...")
+                os.execvp('sudo', ['sudo', 'python3'] + sys.argv)
+        elevate_to_root()
 
-tk.Label(root, text="Enter iptables rule (without 'sudo')").pack(pady=5)
-rule_entry = tk.Entry(root, width=30)
-rule_entry.pack(pady=5)
+    #------GUI------#
+    root = tk.Tk()
+    root.title("Python Firewall")
+    root.geometry("500x500")
+    tk.Label(root, text="Montioring Traffic...", height="5").pack()
 
-tk.Button(root, text="Add Rule",height="1", command=add_rule).pack(pady=5)
+    tk.Label(root, text="Enter iptables rule (without 'sudo')").pack(pady=5)
+    rule_entry = tk.Entry(root, width=30)
+    rule_entry.pack(pady=5)
 
-tk.Label(root, text="Saved Firewall Rules").pack(pady=5)
-rule_list = tk.Listbox(root, width=60)
-rule_list.pack(pady=5)
+    tk.Button(root, text="Add Rule",height="1", command=add_rule).pack(pady=5)
 
-tk.Button(root, text="Delete Selected Rule", command=delete_selected_rule).pack(pady=5)
+    tk.Label(root, text="Saved Firewall Rules").pack(pady=5)
+    rule_list = tk.Listbox(root, width=60)
+    rule_list.pack(pady=5)
 
-tk.Button(root, text="Refresh Rule List", command=refresh_rule_list).pack(pady=5)
+    tk.Button(root, text="Delete Selected Rule", command=delete_selected_rule).pack(pady=5)
 
-threading.Thread(target=start_sniffing, daemon=True).start()
-root.mainloop()
+    tk.Button(root, text="Refresh Rule List", command=refresh_rule_list).pack(pady=5)
+
+    threading.Thread(target=start_sniffing, daemon=True).start()
+    root.mainloop()
+
+if __name__ == "__main__":
+    main()
