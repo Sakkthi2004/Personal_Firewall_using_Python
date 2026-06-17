@@ -1,4 +1,6 @@
+import ipaddress
 import os
+import re
 import sys
 import json
 import logging
@@ -8,9 +10,21 @@ import tkinter as tk
 from tkinter import messagebox
 from scapy.all import sniff, IP, TCP, UDP
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+RULES_PATH = os.path.join(SCRIPT_DIR, "rules.json")
+LOG_PATH = os.path.join(SCRIPT_DIR, "firewall.log")
+
+ALLOWED_IPTABLES_CMDS = {"iptables", "ip6tables"}
+ALLOWED_CHAINS = {"INPUT", "OUTPUT", "FORWARD"}
+ALLOWED_TARGETS = {"ACCEPT", "DROP", "REJECT", "LOG"}
+ALLOWED_FLAGS = {
+    "-A", "-D", "-I", "-R", "-L", "-F", "-Z", "-N", "-X", "-P",
+    "-s", "-d", "-p", "-j", "--sport", "--dport", "-i", "-o", "-m",
+}
+
 
 #Log function
-logging.basicConfig(filename='firewall.log', level=logging.INFO, format='%(asctime)s : %(message)s %(filename)s')
+logging.basicConfig(filename=LOG_PATH, level=logging.INFO, format='%(asctime)s : %(message)s %(filename)s')
 
 #Editing rules in rules.json
 def load_rules():
@@ -20,8 +34,8 @@ def load_rules():
         "allow_protocols":[],
         "custom_rules":[]
     }
-    if os.path.exists("rules.json"):
-        with open("rules.json", 'r') as f:
+    if os.path.exists(RULES_PATH):
+        with open(RULES_PATH, 'r') as f:
             data = json.load(f)
             for key in default:
                 if key not in data:
@@ -30,18 +44,77 @@ def load_rules():
     return default
 
 def save_rules(rules):
-    with open("rules.json", 'w') as f:
+    with open(RULES_PATH, 'w') as f:
         json.dump(rules, f, indent=4)
 
-def apply_rule(rule):
+def validate_iptables_rule(rule):
+    """Return True only if *rule* looks like a safe iptables invocation."""
+    tokens = rule.split()
+    if not tokens:
+        return False
+    if tokens[0] not in ALLOWED_IPTABLES_CMDS:
+        return False
+    i = 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ALLOWED_FLAGS:
+            i += 1
+            if i < len(tokens) and not tokens[i].startswith("-"):
+                arg = tokens[i]
+                if tok in ("-s", "-d"):
+                    if not _is_valid_ip_or_cidr(arg):
+                        return False
+                elif tok == "-j":
+                    if arg not in ALLOWED_TARGETS:
+                        return False
+                elif tok in ("-A", "-D", "-I", "-R", "-F", "-Z", "-P", "-N", "-X"):
+                    if arg not in ALLOWED_CHAINS and not re.match(r"^[A-Za-z0-9_-]+$", arg):
+                        return False
+                elif tok in ("--sport", "--dport"):
+                    if not re.match(r"^\d{1,5}(:\d{1,5})?$", arg):
+                        return False
+                elif tok == "-p":
+                    if arg.lower() not in ("tcp", "udp", "icmp", "all"):
+                        return False
+                elif tok in ("-i", "-o"):
+                    if not re.match(r"^[a-zA-Z0-9._-]+$", arg):
+                        return False
+                elif tok == "-m":
+                    if not re.match(r"^[a-zA-Z0-9_]+$", arg):
+                        return False
+                i += 1
+        elif tok.startswith("-"):
+            return False
+        else:
+            return False
+    return True
+
+
+def _is_valid_ip_or_cidr(value):
     try:
-        command = ['sudo'] + rule.split()
+        ipaddress.ip_network(value, strict=False)
+        return True
+    except ValueError:
+        return False
+
+
+def apply_rule(rule):
+    if not validate_iptables_rule(rule):
+        logging.warning(f"Rejected invalid rule: {rule}")
+        messagebox.showerror(
+            "Invalid Rule",
+            "Rule must be a valid iptables/ip6tables command.\n"
+            "Example: iptables -A INPUT -s 10.0.0.1 -j DROP",
+        )
+        return
+    try:
+        command = ["sudo"] + rule.split()
         subprocess.run(command, check=True)
         logging.info(f"Applied rule: {rule}")
-        messagebox.showinfo("Sucess", f"Rule applied: {rule}")
+        messagebox.showinfo("Success", f"Rule applied: {rule}")
     except subprocess.CalledProcessError:
         logging.error(f"Failed to apply rule: {rule}")
-        messagebox.showerror("Error",f"Failed to apply rule:\n{rule}")
+        messagebox.showerror("Error", f"Failed to apply rule:\n{rule}")
 
 def is_blocked(packet,rules):
     if IP in packet:
@@ -77,6 +150,11 @@ def log_block(reason,packet):
     logging.info(f"{reason} | {packet.summary()}")
     
 def enforce_iptables_block(ip):
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
+        logging.warning(f"Rejected invalid IP for blocking: {ip}")
+        return
     subprocess.call(["sudo", "iptables", "-A", "INPUT", "-s", ip, "-j", "DROP"])
 
 #Packet Handler
@@ -96,11 +174,17 @@ def start_sniffing():
         sys.exit(1)
 
 def add_rule():
-    rule = rule_entry.get()
+    rule = rule_entry.get().strip()
     if not rule:
         messagebox.showwarning("Warning", "Please enter a rule")
         return
-    
+    if not validate_iptables_rule(rule):
+        messagebox.showerror(
+            "Invalid Rule",
+            "Rule must be a valid iptables/ip6tables command.\n"
+            "Example: iptables -A INPUT -s 10.0.0.1 -j DROP",
+        )
+        return
     rules = load_rules()
     rules["custom_rules"].append(rule)
     save_rules(rules)
@@ -131,7 +215,7 @@ if os.name == 'nt':
     def is_admin():
         try:
             return ctypes.windll.shell32.IsUserAnAdmin()
-        except:
+        except Exception:
             return False
     def run_as_admin():
         if not is_admin():
