@@ -21,17 +21,27 @@ def load_rules():
         "custom_rules":[]
     }
     if os.path.exists("rules.json"):
-        with open("rules.json", 'r') as f:
-            data = json.load(f)
-            for key in default:
-                if key not in data:
-                    data[key] = default[key]
-            return data
+        try:
+            with open("rules.json", 'r') as f:
+                data = json.load(f)
+                for key in default:
+                    if key not in data:
+                        data[key] = default[key]
+                return data
+        except json.JSONDecodeError as e:
+            logging.error(f"Corrupted rules.json, using defaults: {e}")
+        except OSError as e:
+            logging.error(f"Failed to read rules.json: {e}")
     return default
 
 def save_rules(rules):
-    with open("rules.json", 'w') as f:
-        json.dump(rules, f, indent=4)
+    try:
+        with open("rules.json", 'w') as f:
+            json.dump(rules, f, indent=4)
+    except OSError as e:
+        logging.error(f"Failed to write rules.json: {e}")
+        messagebox.showerror("Error", f"Failed to save rules:\n{e}")
+        raise
 
 def apply_rule(rule):
     try:
@@ -39,9 +49,14 @@ def apply_rule(rule):
         subprocess.run(command, check=True)
         logging.info(f"Applied rule: {rule}")
         messagebox.showinfo("Sucess", f"Rule applied: {rule}")
-    except subprocess.CalledProcessError:
-        logging.error(f"Failed to apply rule: {rule}")
-        messagebox.showerror("Error",f"Failed to apply rule:\n{rule}")
+    except subprocess.CalledProcessError as e:
+        logging.error(f"Failed to apply rule: {rule} (exit code {e.returncode})")
+        messagebox.showerror("Error", f"Failed to apply rule:\n{rule}")
+        raise
+    except OSError as e:
+        logging.error(f"Could not execute command for rule: {rule}: {e}")
+        messagebox.showerror("Error", f"Could not execute command:\n{e}")
+        raise
 
 def is_blocked(packet,rules):
     if IP in packet:
@@ -77,23 +92,37 @@ def log_block(reason,packet):
     logging.info(f"{reason} | {packet.summary()}")
     
 def enforce_iptables_block(ip):
-    subprocess.call(["sudo", "iptables", "-A", "INPUT", "-s", ip, "-j", "DROP"])
+    try:
+        result = subprocess.call(["sudo", "iptables", "-A", "INPUT", "-s", ip, "-j", "DROP"])
+        if result != 0:
+            logging.error(f"iptables block failed for {ip} (exit code {result})")
+        else:
+            logging.info(f"iptables block applied for {ip}")
+    except OSError as e:
+        logging.error(f"Could not execute iptables for {ip}: {e}")
 
 #Packet Handler
 def packet_handler(packet):
-    rules = load_rules()
-    reason = is_blocked(packet, rules)
-    if reason:
-        log_block(reason, packet)
-        print(f"[!] {reason}")
+    try:
+        rules = load_rules()
+        reason = is_blocked(packet, rules)
+        if reason:
+            log_block(reason, packet)
+            print(f"[!] {reason}")
+    except Exception as e:
+        logging.error(f"Error processing packet: {e}")
 
 def start_sniffing():
     try:
         print("Starting Firewall...")
         sniff(prn=packet_handler, store=0)
     except PermissionError:
+        logging.error("Permission denied when starting packet sniffing")
         print("[!] Permission denied. Please run as root.")
         sys.exit(1)
+    except Exception as e:
+        logging.error(f"Sniffing stopped unexpectedly: {e}")
+        print(f"[!] Sniffing error: {e}")
 
 def add_rule():
     rule = rule_entry.get()
@@ -103,8 +132,14 @@ def add_rule():
     
     rules = load_rules()
     rules["custom_rules"].append(rule)
-    save_rules(rules)
-    apply_rule(rule)
+    try:
+        save_rules(rules)
+    except OSError:
+        return
+    try:
+        apply_rule(rule)
+    except (subprocess.CalledProcessError, OSError):
+        return
     rule_entry.delete(0, tk.END)
     refresh_rule_list()
         
@@ -120,8 +155,11 @@ def delete_selected_rule():
         index = selected[0]
         rules = load_rules()
         deleted_rule = rules["custom_rules"].pop(index)
-        save_rules(rules)
-        logging.info(f"Deleted rule: {deleted_rule}")
+        try:
+            save_rules(rules)
+            logging.info(f"Deleted rule: {deleted_rule}")
+        except OSError:
+            return
         refresh_rule_list()
     else:
         messagebox.showinfo("Info", "Select a rule to delete.")
@@ -131,13 +169,22 @@ if os.name == 'nt':
     def is_admin():
         try:
             return ctypes.windll.shell32.IsUserAnAdmin()
-        except:
+        except Exception:
             return False
     def run_as_admin():
         if not is_admin():
             script = os.path.abspath(sys.argv[0])
             params = ' '.join([f'"{arg}"' for arg in sys.argv[1:]])
-            ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, f'"{script}" {params}', None, 1)
+            try:
+                result = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, f'"{script}" {params}', None, 1)
+                if result <= 32:
+                    logging.error(f"Failed to elevate to admin (ShellExecute error code {result})")
+                    print(f"[!] Failed to get admin privileges (error code {result})")
+                    sys.exit(1)
+            except Exception as e:
+                logging.error(f"Failed to elevate to admin: {e}")
+                print(f"[!] Failed to get admin privileges: {e}")
+                sys.exit(1)
             sys.exit()
     run_as_admin()
 
@@ -145,7 +192,12 @@ elif os.name == 'posix':
     def elevate_to_root():
         if os.geteuid() != 0:
             print("[!] Not root. Restarting with sudo...")
-            os.execvp('sudo', ['sudo', 'python3'] + sys.argv)
+            try:
+                os.execvp('sudo', ['sudo', 'python3'] + sys.argv)
+            except OSError as e:
+                logging.error(f"Failed to elevate to root: {e}")
+                print(f"[!] Failed to restart with sudo: {e}")
+                sys.exit(1)
     elevate_to_root()
 
 #------GUI------#
